@@ -78,7 +78,7 @@ jobs:
           PY
       - name: Keep only ARM CPUs in the APK
         run: |
-          sed -i '0,/defaultConfig {/s//defaultConfig {\n        ndk { abiFilters "arm64-v8a", "armeabi-v7a" }/' android/app/build.gradle
+          sed -i '0,/defaultConfig {/s//defaultConfig {\n        ndk { abiFilters "arm64-v8a", "armeabi-v7a" }\n        resConfigs "en", "fa"/' android/app/build.gradle
           grep -n -A1 "defaultConfig {" android/app/build.gradle | head -4
       - name: Sign with the private release key (only when the secrets are set)
         env:
@@ -103,6 +103,7 @@ jobs:
         with:
           name: Dara-v${{ github.run_number }}-apk
           path: Dara-v*-build*.apk
+          retention-days: 1
       - name: Publish APK as a release
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         env:
@@ -111,3 +112,11 @@ jobs:
           gh release create "apk-${{ github.run_number }}" "$DARA_APK_NAME" \
             --title "Dara APK #${{ github.run_number }}" \
             --notes "نسخه اندروید دارا، ساخته‌شده از آخرین commit شاخه main."
+      - name: Remove old releases (keep the newest 3 to save storage)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for t in $(gh release list --limit 300 --json tagName,createdAt -q 'sort_by(.createdAt) | reverse | .[3:] | .[].tagName'); do
+            gh release delete "$t" --cleanup-tag -y || true
+          done

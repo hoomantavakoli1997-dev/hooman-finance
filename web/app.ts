@@ -1632,11 +1632,12 @@ function updateSection(): string {
     case 'none': body = '<span>برنامه‌ی شما به‌روز است (آخرین نسخه‌ی منتشرشده همین است).</span><button class="btn link" data-action="update-check">بررسی دوباره</button>'; break;
     case 'available':
       body = `<span>نسخه‌ی جدید آماده است${mb(upd.size)}. داده‌های شما پاک نمی‌شود.</span>
-        <button class="btn" data-action="update-install">دانلود و نصب</button>`;
+        <button class="btn" data-action="update-install">دانلود و نصب</button>
+        <button class="btn link" data-action="update-browser">دانلود مستقیم با مرورگر</button>`;
       break;
     case 'downloading': body = '<span>در حال دانلود: <b id="upd-pct">' + toFa(String(upd.pct)) + '٪</b></span>'; break;
     case 'installing': body = '<span>صفحه‌ی نصب باز شد. گزینه‌ی «نصب» یا «به‌روزرسانی» را بزنید.</span>'; break;
-    case 'error': body = `<span class="loss">${esc(upd.error)}</span><button class="btn link" data-action="update-check">تلاش دوباره</button>`; break;
+    case 'error': body = `<span class="loss">${esc(upd.error)}</span><button class="btn link" data-action="update-check">تلاش دوباره</button>${upd.url ? '<button class="btn link" data-action="update-browser">دانلود با مرورگر</button>' : ''}`; break;
     default: body = '<button class="btn ghost" data-action="update-check">بررسی به‌روزرسانی</button>';
   }
   return `<h2 class="section-title">به‌روزرسانی برنامه</h2>
@@ -3672,6 +3673,9 @@ document.addEventListener('click', (ev) => {
       break;
     case 'update-check':
       checkUpdate();
+      break;
+    case 'update-browser':
+      if (upd.url) toNative({ type: 'open', url: upd.url });
       break;
     case 'update-install':
       upd.status = 'downloading';

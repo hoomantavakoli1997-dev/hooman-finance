@@ -217,17 +217,27 @@ export default function App() {
       }
       try {
         const target = `${FileSystem.cacheDirectory}hooman-finance-update.apk`;
-        await FileSystem.deleteAsync(target, { idempotent: true });
         let lastPct = -1;
-        const dl = FileSystem.createDownloadResumable(url, target, {}, (p) => {
-          const pct = p.totalBytesExpectedToWrite > 0 ? Math.floor((p.totalBytesWritten / p.totalBytesExpectedToWrite) * 100) : 0;
-          if (pct !== lastPct) {
-            lastPct = pct;
-            call('__updateProgress', pct);
+        let out: FileSystem.FileSystemDownloadResult | undefined;
+        // قطع‌شدن اینترنت وسط دانلود رایج است؛ تا سه بار خودکار دوباره تلاش می‌شود
+        for (let attempt = 0; attempt < 3 && !out; attempt++) {
+          try {
+            await FileSystem.deleteAsync(target, { idempotent: true });
+            const dl = FileSystem.createDownloadResumable(url, target, {}, (p) => {
+              const pct = p.totalBytesExpectedToWrite > 0 ? Math.floor((p.totalBytesWritten / p.totalBytesExpectedToWrite) * 100) : 0;
+              if (pct !== lastPct) {
+                lastPct = pct;
+                call('__updateProgress', pct);
+              }
+            });
+            const r = await dl.downloadAsync();
+            if (r && r.status === 200) out = r;
+          } catch {
+            /* دوباره تلاش می‌شود */
           }
-        });
-        const out = await dl.downloadAsync();
-        if (!out || out.status !== 200) throw new Error('download');
+          if (!out) await new Promise((res) => setTimeout(res, 1500 * (attempt + 1)));
+        }
+        if (!out) throw new Error('download');
         const uri = await FileSystem.getContentUriAsync(out.uri);
         call('__updateState', 'installing', '');
         await IntentLauncher.startActivityAsync('android.intent.action.VIEW', {
@@ -236,7 +246,7 @@ export default function App() {
           type: 'application/vnd.android.package-archive',
         });
       } catch {
-        call('__updateState', 'error', 'دانلود یا نصب انجام نشد. اینترنت و فضای گوشی را بررسی کنید.');
+        call('__updateState', 'error', 'دانلود کامل نشد. اینترنت و فضای گوشی را بررسی کنید یا از دکمه‌ی «دانلود با مرورگر» استفاده کنید.');
       }
     },
     [call],
@@ -392,7 +402,7 @@ export default function App() {
       }
       if (msg.type === 'open' && msg.url) {
         // فقط پیوند پشتیبانی (تلگرام) از داخل برنامه باز می‌شود
-        if (msg.url.startsWith('https://t.me/')) void Linking.openURL(msg.url).catch(() => undefined);
+        if (msg.url.startsWith('https://t.me/') || msg.url.startsWith(`https://github.com/${UPDATE_REPO}/releases/download/`)) void Linking.openURL(msg.url).catch(() => undefined);
         return;
       }
       if (msg.type === 'update-check') {
