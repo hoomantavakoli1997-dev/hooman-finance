@@ -38,7 +38,7 @@ jobs:
       - name: Shrink APK (only real phone CPUs)
         run: |
           cat >> android/gradle.properties <<'EOF2'
-          reactNativeArchitectures=arm64-v8a,armeabi-v7a
+          reactNativeArchitectures=arm64-v8a
           EOF2
       - name: Trust the Certum root for cdn.tsetmc.com only
         run: |
@@ -78,7 +78,7 @@ jobs:
           PY
       - name: Keep only ARM CPUs in the APK
         run: |
-          sed -i '0,/defaultConfig {/s//defaultConfig {\n        ndk { abiFilters "arm64-v8a", "armeabi-v7a" }\n        resConfigs "en", "fa"/' android/app/build.gradle
+          sed -i '0,/defaultConfig {/s//defaultConfig {\n        ndk { abiFilters "arm64-v8a" }\n        resConfigs "en", "fa"/' android/app/build.gradle
           grep -n -A1 "defaultConfig {" android/app/build.gradle | head -4
       - name: Sign with the private release key (only when the secrets are set)
         env:
