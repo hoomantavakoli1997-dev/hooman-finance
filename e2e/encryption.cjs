@@ -5,7 +5,7 @@ const t = reporter('encryption');
 const K1 = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
 const K2 = 'fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210';
 const NAME = 'سهم‌رازدار';
-const plain = JSON.stringify({ v: 1, sample: false, assets: [{ id: 'a1', name: NAME, kind: 'stock', unit: 'سهم' }], txs: [], prices: {}, people: [], debts: [], payments: [], cheques: [], reminders: [], history: [], settings: { unit: 'toman', theme: 'system', font: 'normal' } });
+const plain = JSON.stringify({ v: 1, sample: false, assets: [{ id: 'a1', name: NAME, kind: 'stock', unit: 'سهم' }], txs: [{ id: 't1', seq: 1, assetId: 'a1', type: 'buy', date: '2026-01-01', quantity: '2', unitPrice: '100', fee: '0', deletedAt: null }], prices: {}, people: [], debts: [], payments: [], cheques: [], reminders: [], history: [], settings: { unit: 'toman', theme: 'system', font: 'normal' } });
 
 (async () => {
   // ۱) مهاجرت از متن ساده: ذخیره‌ی رمزشده، متن ساده فقط بعد از تأیید پاک می‌شود

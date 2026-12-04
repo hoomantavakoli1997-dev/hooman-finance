@@ -388,6 +388,7 @@ const view = {
   person: null as string | null,
   market: false, mcat: 'all' as CategoryId | 'all', mq: '', mstale: false,
   assetRange: '3m',
+  showSold: false,
   historyRange: '1m' as '1d' | '1w' | '1m' | '3m' | '6m' | '1y' | 'all',
 };
 
@@ -550,7 +551,9 @@ function peopleWithCheques() {
 function assetsOverview(pf: Portfolio, ppl: { receivable: Decimal; payable: Decimal }): string {
   interface Row { key: string; label: string; value: Decimal | null; icon: string; sub: string; extra: string; open?: string }
   const rows: Row[] = [{ key: 'cash', label: 'وجه نقد', value: pf.cash, icon: `<span class="ico sm">${iconSvg({ t: 'cash' })}</span>`, sub: 'جدا از دارایی‌ها', extra: '' }];
+  const hiddenSold = pf.assets.filter((a) => !a.state.quantity.gt(0)).length;
   for (const a of pf.assets) {
+    if (!a.state.quantity.gt(0) && !view.showSold) continue;
     rows.push({
       key: a.asset.id, label: a.asset.name, value: a.value,
       icon: `<span class="ico sm">${iconSvg(iconKind(a.asset))}</span>`,
@@ -583,7 +586,10 @@ function assetsOverview(pf: Portfolio, ppl: { receivable: Decimal; payable: Deci
   const missing = pf.missingPrice.length
     ? `<div class="hint">برای ${toFa(String(pf.missingPrice.length))} دارایی قیمت روز ثبت نشده و در درصدها نیامده است.</div>`
     : '';
-  return `<section class="alloc" aria-label="دارایی‌ها و سهم هرکدام از سرمایه">${list}</section>${debtNote}${missing}
+  const soldNote = hiddenSold || view.showSold
+    ? `<div class="hint">${view.showSold ? 'دارایی‌های بدون موجودی (فروخته‌شده) هم نمایش داده می‌شوند.' : `${toFa(String(hiddenSold))} دارایی بدون موجودی (فروخته‌شده) پنهان است.`} <button class="btn link" data-action="toggle-sold">${view.showSold ? 'پنهان کن' : 'نمایش بده'}</button></div>`
+    : '';
+  return `<section class="alloc" aria-label="دارایی‌ها و سهم هرکدام از سرمایه">${list}</section>${soldNote}${debtNote}${missing}
     <div class="hint">سرمایه‌ی خالص = نقد + (مقدار هر دارایی × قیمت روز) + طلب‌ها − بدهی‌ها</div>`;
 }
 
@@ -1021,6 +1027,20 @@ function opportunityCard(id: string, price: PriceEntry | null | undefined): stri
     <span class="hint">مبنا همین موجودی و تاریخ هر خرید است. سود بانکی به‌صورت مرکب سالانه و تقریبی حساب می‌شود و هر دو نرخ را خودتان وارد می‌کنید؛ برنامه آن‌ها را حدس نمی‌زند.</span>${btns}</section>`;
 }
 
+/** دارایی‌های پایه (طلا، دلار، تتر) و نقد حذف نمی‌شوند؛ بقیه را می‌شود کامل پاک کرد */
+const canDeleteAsset = (id: string): boolean => id !== CASH_ID && !DEFAULT_ASSETS.some((d) => d.id === id) && !!assetById(id);
+
+function deleteAssetCompletely(id: string): { txs: number } | null {
+  if (!canDeleteAsset(id)) return null;
+  const txs = store.txs.filter((t) => t.assetId === id).length;
+  store.assets = store.assets.filter((a) => a.id !== id);
+  store.txs = store.txs.filter((t) => t.assetId !== id);
+  delete store.prices[id];
+  if (store.priceLog) for (const day of Object.values(store.priceLog)) delete day[id];
+  if (store.reminders) store.reminders = store.reminders.filter((r) => !(r.kind === 'price' && r.assetId === id));
+  return { txs };
+}
+
 function viewAssetDetail(id: string, pf: Portfolio): string {
   const sum = pf.assets.find((a) => a.asset.id === id);
   if (!sum) return viewAssets(pf);
@@ -1052,6 +1072,7 @@ function viewAssetDetail(id: string, pf: Portfolio): string {
       <button class="btn ghost" data-action="price" data-v="${esc(id)}">قیمت روز</button>
       ${asset.priceKeys?.tgju || DEFAULT_PRICE_KEYS.tgju?.[asset.id] ? '' : `<button class="btn ghost" data-action="stock-link" data-v="${esc(id)}">${asset.priceKeys?.tsetmc ? 'تغییر اتصال به بورس' : 'اتصال به بورس'}</button>`}
     </div>
+    ${canDeleteAsset(id) ? `<div class="actions"><button class="btn link bad" data-action="del-asset-ask" data-v="${esc(id)}">حذف کامل این دارایی</button></div>` : ''}
     ${asset.priceKeys?.tsetmc ? `<div class="note info"><span>قیمت این دارایی خودکار از بورس (TSETMC) گرفته می‌شود. کد نماد: <b dir="ltr">${esc(asset.priceKeys.tsetmc)}</b></span></div>` : ''}
     <div class="grid2">
       <div class="tile"><span class="k">میانگین قیمت خرید</span><span class="v">${money(state.avgCost)}</span></div>
@@ -2422,7 +2443,7 @@ type Modal =
   | { kind: 'quote'; key: string }
   | { kind: 'paste'; f: { text: string; error: string } }
   | { kind: 'prices'; results: PriceResult[]; errors: { provider: string; message: string }[] }
-  | { kind: 'ask'; what: 'reset' | 'clear' }
+  | { kind: 'ask'; what: 'reset' | 'clear' | 'del-asset'; id?: string }
   | { kind: 'recover' }
   | { kind: 'lock'; f: { mode: 'enable' | 'change' | 'disable'; kind: LockKind; stage: 'cur' | 'new' | 'confirm'; first: string; curOk: boolean; cur: string; pin: string; pin2: string; error: string; busy: boolean } }
   | { kind: 'rem'; f: RemForm }
@@ -2978,6 +2999,14 @@ function renderModal() {
     modalEl.innerHTML = debtFormHtml(modal.f);
   } else if (modal.kind === 'pay') {
     modalEl.innerHTML = payFormHtml(modal.f);
+  } else if (modal.what === 'del-asset') {
+    const a = modal.id ? assetById(modal.id) : null;
+    const delId = modal.id;
+    const n = store.txs.filter((t) => t.assetId === delId).length;
+    modalEl.innerHTML = sheet(`<h2>حذف کامل ${esc(a?.name ?? 'دارایی')}</h2>
+      <div class="note"><span>این دارایی${n ? ` و ${toFa(String(n))} معامله‌ی آن` : ''} همراه قیمت‌ها و هشدارهایش از برنامه پاک می‌شود و دیگر در فهرست دارایی‌ها و فرم معامله نمی‌آید. این کار برگشت‌پذیر نیست؛ اگر مطمئن نیستید اول بکاپ بگیرید.</span></div>
+      <div class="actions"><button class="btn danger" data-action="ask-yes" data-v="del-asset">حذف کن</button>
+        <button class="btn ghost" data-action="close">انصراف</button></div>`);
   } else {
     const reset = modal.what === 'reset';
     modalEl.innerHTML = sheet(`<h2>${reset ? 'بازگشت به داده‌ی آزمایشی' : 'پاک کردن همه‌ی داده‌ها'}</h2>
@@ -3755,7 +3784,25 @@ document.addEventListener('click', (ev) => {
       modal = { kind: 'ask', what: v as 'reset' | 'clear' };
       renderModal();
       break;
+    case 'toggle-sold':
+      view.showSold = !view.showSold;
+      render();
+      break;
+    case 'del-asset-ask':
+      if (canDeleteAsset(v)) { modal = { kind: 'ask', what: 'del-asset', id: v }; renderModal(); }
+      break;
     case 'ask-yes':
+      if (v === 'del-asset') {
+        const id = modal?.kind === 'ask' ? modal.id : undefined;
+        const r = id ? deleteAssetCompletely(id) : null;
+        if (!r) { closeModal(); break; }
+        view.assetId = null;
+        save();
+        closeModal();
+        render();
+        toast('دارایی حذف شد.');
+        break;
+      }
       store = v === 'reset' ? { ...seed(), settings: store.settings, market: mk() } : emptyStore(store.settings, mk());
       view.assetId = null;
       save();
