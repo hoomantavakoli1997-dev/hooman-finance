@@ -711,7 +711,7 @@ function viewHome(pf: Portfolio): string {
     </div>
     ${
       inApp() && upd.status === 'available'
-        ? '<div class="note info"><span>نسخه‌ی جدید برنامه آماده است.</span><button class="btn" data-action="update-install">دانلود و نصب</button></div>'
+        ? '<div class="note info"><span>نسخه‌ی جدید برنامه آماده است.</span><button class="btn" data-action="update-browser">دانلود نسخه‌ی جدید</button></div>'
         : ''
     }`;
 }
@@ -1653,8 +1653,8 @@ function updateSection(): string {
     case 'none': body = '<span>برنامه‌ی شما به‌روز است (آخرین نسخه‌ی منتشرشده همین است).</span><button class="btn link" data-action="update-check">بررسی دوباره</button>'; break;
     case 'available':
       body = `<span>نسخه‌ی جدید آماده است${mb(upd.size)}. داده‌های شما پاک نمی‌شود.</span>
-        <button class="btn" data-action="update-install">دانلود و نصب</button>
-        <button class="btn link" data-action="update-browser">دانلود مستقیم با مرورگر</button>`;
+        <button class="btn" data-action="update-browser">دانلود نسخه‌ی جدید (در مرورگر)</button>
+        <span class="hint">لینک دانلود در مرورگر گوشی باز می‌شود و دانلود همان‌جا انجام می‌شود، پس قطع‌وصل شدن اینترنت دانلود را خراب نمی‌کند. بعد از پایان دانلود، فایل را از اعلان یا پوشه‌ی Downloads باز کنید و «نصب» یا «به‌روزرسانی» را بزنید.</span>`;
       break;
     case 'downloading': body = '<span>در حال دانلود: <b id="upd-pct">' + toFa(String(upd.pct)) + '٪</b></span>'; break;
     case 'installing': body = '<span>صفحه‌ی نصب باز شد. گزینه‌ی «نصب» یا «به‌روزرسانی» را بزنید.</span>'; break;
@@ -3704,13 +3704,11 @@ document.addEventListener('click', (ev) => {
       checkUpdate();
       break;
     case 'update-browser':
-      if (upd.url) toNative({ type: 'open', url: upd.url });
+      if (upd.url) { toNative({ type: 'open', url: upd.url }); toast('لینک دانلود در مرورگر باز شد.'); }
       break;
     case 'update-install':
-      upd.status = 'downloading';
-      upd.pct = 0;
-      toNative({ type: 'update-install', url: upd.url });
-      render();
+      // دانلود داخل برنامه کند و ناپایدار بود؛ همه‌ی مسیرها به مرورگر می‌روند
+      if (upd.url) toNative({ type: 'open', url: upd.url });
       break;
     case 'check-new':
       modal = { kind:'check', f:newChequeForm(v==='issued'?'issued':'received') }; renderModal();
