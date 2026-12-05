@@ -176,3 +176,38 @@ export function validateReminder(r: Reminder): string | null {
   if (!r.assetId) return 'دارایی را انتخاب کنید.';
   return null;
 }
+
+/* ------------------------------ یادآوری پشتیبان ------------------------------ */
+
+export const BACKUP_INTERVAL_DAYS = 14;
+
+/** پشتیبان قدیمی است (بیش از ۱۴ روز) یا هیچ‌وقت ساخته نشده؛ فقط وقتی داده‌ی واقعی وجود دارد */
+export function backupIsDue(last: string | undefined | null, hasData: boolean, now: number = Date.now()): boolean {
+  if (!hasData) return false;
+  const t = last ? Date.parse(last) : NaN;
+  if (!Number.isFinite(t)) return true;
+  return now - t > BACKUP_INTERVAL_DAYS * DAY;
+}
+
+/**
+ * اعلان یادآوری پشتیبان‌گیری.
+ * اگر هنوز نوبتش نرسیده، روز سررسید (۱۴ روز بعد از آخرین پشتیبان)؛ اگر دیر شده، دو روز بعد از آخرین باز شدن برنامه.
+ * هر بار که برنامه باز شود دوباره حساب می‌شود، پس کسی که برنامه را باز می‌کند هر روز اعلان نمی‌گیرد و
+ * بدون باز کردن برنامه هم بیش از یک اعلان نمی‌رود.
+ */
+export function backupNote(last: string | undefined | null, hasData: boolean, hour: number, now: number = Date.now()): ScheduledNote | null {
+  if (!hasData) return null;
+  const h = Math.min(23, Math.max(0, Math.floor(hour)));
+  const t = last ? Date.parse(last) : NaN;
+  const dueMs = Number.isFinite(t) ? t + BACKUP_INTERVAL_DAYS * DAY : now;
+  const base = new Date(dueMs > now ? dueMs : now + 2 * DAY);
+  let at = new Date(base.getFullYear(), base.getMonth(), base.getDate(), h, 0, 0, 0).getTime();
+  if (at <= now + 30_000) at += DAY;
+  const never = !Number.isFinite(t);
+  return {
+    id: 'backup-reminder',
+    title: 'پشتیبان‌گیری از دارا',
+    body: never ? 'هنوز از اطلاعاتتان پشتیبان نگرفته‌اید. با پاک شدن برنامه یا عوض شدن گوشی، اطلاعات از بین می‌رود.' : 'بیش از دو هفته از آخرین پشتیبان گذشته. یک فایل پشتیبان تازه بسازید.',
+    at,
+  };
+}

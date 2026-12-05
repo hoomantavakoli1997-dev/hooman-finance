@@ -32,11 +32,14 @@ const mk = (withLog) => JSON.stringify({
   t.ok(b.includes('مقایسه با بانک و تورم'), 'کارت مقایسه هست');
   t.ok(b.includes('سود بانکی وارد نشده') && b.includes('نرخ تورم وارد نشده'), 'بدون نرخ: ساختگی نشان داده نمی‌شود');
 
+  t.ok(await app.page.locator('.bank-line').count() === 0, 'بدون سود بانکی: خط بانک نیست');
   await app.act('bank-open');
   await app.page.fill('#b-v', '20');
   await app.act('bank-save');
   b = await app.page.textContent('body');
   t.ok((await app.store()).settings.bankRate === 20, 'سود بانکی ذخیره شد');
+  t.ok(await app.page.locator('.bank-line').count() === 1, 'با سود بانکی: خط بانک روی نمودار دارایی هست');
+  t.ok(b.includes('خط‌چین زرد'), 'توضیح خط بانک نمایش داده می‌شود');
   t.ok(b.includes('نسبت به بانک') && b.includes('+۲۵٫۰٪'), 'بانک: ۱۵۰۰۰ در برابر ۱۲۰۰۰ = ۲۵٪ بهتر');
 
   await app.act('infl-open', 'gold');

@@ -15,6 +15,8 @@ import {
 } from '../src/core/market';
 import { Envelope, decryptText, encryptText, importKey, parseEnvelope, secureAvailable, validKeyHex } from './secure';
 import { esc, fmtNum, toEn, toFa } from './format';
+import { ONBOARD } from './guide';
+import { makeSeed } from './seed';
 import { buildRows } from '../src/native/widgetData';
 import type { BgAlert } from '../src/native/bgAlerts';
 import sampleRaw from './market-sample.json';
@@ -23,12 +25,13 @@ import { FamilyItem, FamilyOpts, familyReportText } from '../src/core/familyrepo
 import { monthRange, monthReport, monthTitle, reportCsv, shiftMonth, txCsv } from '../src/core/report';
 import { AllocId, computeAllocation } from '../src/core/allocation';
 import { LoanMethod, LoanResult, computeLoan, impliedAnnualRate, validateLoan } from '../src/core/loan';
+import { InterestForm, InterestCtx, interestModalHtml, newInterestForm, runInterest } from './interest-view';
 import { assetOpportunity, priceSeries } from '../src/core/assetinsight';
 import { GOLD_ID, PriceLog, USD_ID, computeRealReturn, logPrices, type Bench } from '../src/core/realreturn';
 import { formatJalali, isoToJalali, jalaliToIso, todayIso } from '../src/core/jalali';
 import {
   DEFAULT_REMINDER_SETTINGS, LEAD_OPTIONS, PriceReminder, Reminder, ReminderEvent, ReminderSettings, activeEvents, addDaysIso,
-  dateEvents, daysBetween, installmentEvents, priceHit, scheduleNotes, validateReminder,
+  backupIsDue, backupNote, dateEvents, daysBetween, installmentEvents, priceHit, scheduleNotes, validateReminder,
 } from '../src/core/reminders';
 import {
   Debt, DebtPayment, DebtState, Direction, PeopleData, Person, addJalaliMonths, cashEffect, computeDebt,
@@ -37,54 +40,7 @@ import {
 
 /* ============================== وضعیت ============================== */
 
-type Tab = 'home' | 'assets' | 'txs' | 'people' | 'settings';
-interface Settings {
-  /** پنهان کردن مبلغ‌ها (برای وقتی دیگران نگاه می‌کنند) */
-  hide?: boolean;
-  /** نمایش سرمایه‌ی خالص روی ویجت صفحه‌ی اصلی گوشی (پیش‌فرض خاموش) */
-  widgetWorth?: boolean;
-  /** راهنمای اول کار نشان داده شده یا رد شده است */
-  onboarded?: boolean;
-  /** نرخ تورم سالانه‌ی واردشده‌ی کاربر (٪)؛ تخمین دستی است */
-  inflation?: number;
-  /** نرخ سود سالانه‌ی سپرده‌ی بانکی (٪) برای مقایسه با دارایی‌ها؛ دستی */
-  bankRate?: number;
-  /** کلید قیمت‌های منتخب برای نمایش در خانه (اگر نباشد، فهرست پیش‌فرض) */
-  favs?: string[];
-  /** آخرین باری که فایل پشتیبان ساخته شد (ISO) */
-  lastBackup?: string;
-  /** قفل برنامه: هش رمز، اثر انگشت و مدت قفل خودکار (ثانیه) */
-  lock?: PinRecord & { bio?: boolean; after?: number };
-  /** تنظیم یادآورها (اقساط، ساعت اعلان) */
-  rem?: Partial<ReminderSettings>;
-  unit: 'toman' | 'rial';
-  theme: 'system' | 'light' | 'dark';
-  font: 'small' | 'normal' | 'large';
-}
-interface MarketSnapshot {
-  source: 'sample' | 'tgju' | 'pasted';
-  entries: MarketEntry[];
-}
-interface HistoryPoint { at: string; value: string }
-interface Store {
-  v: 1;
-  sample: boolean;
-  market?: MarketSnapshot;
-  assets: Asset[];
-  txs: Tx[];
-  prices: Record<string, PriceEntry>;
-  people: Person[];
-  debts: Debt[];
-  payments: DebtPayment[];
-  settings: Settings;
-  /** یادآورهای دلخواه: تاریخ و هشدار قیمت */
-  reminders?: Reminder[];
-  /** تاریخچه‌ی ارزش کل سرمایه؛ فقط از زمان نصب نسخه‌ی دارای این قابلیت ثبت می‌شود. */
-  history?: HistoryPoint[];
-  cheques?: Cheque[];
-  /** قیمت‌های خودکار روزانه‌ی دلار و طلا برای مقایسه‌ی سود واقعی */
-  priceLog?: PriceLog;
-}
+import type { HistoryPoint, MarketSnapshot, Settings, Store, Tab } from './types';
 
 const KEY = 'hooman-finance-prototype-v1';
 const DEFAULT_ASSETS: Asset[] = [
@@ -96,47 +52,7 @@ const DEFAULT_ASSETS: Asset[] = [
 const bundledMarket = (): MarketSnapshot => ({ source: 'sample', entries: parseMarket(sampleRaw) });
 const mk = (): MarketSnapshot => store.market ?? (store.market = bundledMarket());
 
-const jd = (y: number, m: number, d: number) => jalaliToIso(y, m, d)!;
-
-function seed(): Store {
-  let seq = 0;
-  const t = (
-    assetId: string, type: TxType, date: string, quantity: string, unitPrice: string, fee = '0',
-  ): Tx => {
-    seq += 1;
-    return { id: `t${seq}`, seq, assetId, type, date, quantity, unitPrice, fee, deletedAt: null };
-  };
-  const at = new Date().toISOString();
-  const p = (assetId: string, price: string): PriceEntry => ({ assetId, price, source: 'manual', at });
-  return {
-    v: 1,
-    sample: true,
-    market: bundledMarket(),
-    assets: DEFAULT_ASSETS.map((a) => ({ ...a })),
-    txs: [
-      t(CASH_ID, 'deposit', '2026-08-25', '10000000000', '1'),
-      t('gold', 'buy', '2026-09-05', '10', '240000000', '2000000'),
-      t('gold', 'buy', '2026-09-20', '5', '250000000'),
-      t('usd', 'buy', '2026-10-01', '1000', '2600000'),
-      t('usdt', 'buy', '2026-10-03', '500', '2650000'),
-      t('gold', 'sell', '2026-10-10', '3', '258000000', '1000000'),
-    ],
-    prices: { gold: p('gold', '258000000'), usd: p('usd', '2680000'), usdt: p('usdt', '2690000') },
-    people: [{ id: 'p1', name: 'علی' }, { id: 'p2', name: 'بلو بانک' }],
-    debts: [
-      { id: 'd1', personId: 'p1', direction: 'lent', title: 'قرض', amount: '100000000', date: jd(1405, 2, 10) },
-      {
-        id: 'd2', personId: 'p2', direction: 'borrowed', title: 'وام بلو بانک', amount: '150000000', date: jd(1405, 4, 1),
-        plan: { count: 8, installment: '20000000', firstDate: jd(1405, 5, 1), everyMonths: 1 },
-      },
-    ],
-    payments: [
-      ...[3, 4, 5, 6, 7].map((m, i): DebtPayment => ({ id: `q${i}`, debtId: 'd1', date: jd(1405, m, 10), amount: '10000000' })),
-      ...[5, 6, 7].map((m, i): DebtPayment => ({ id: `r${i}`, debtId: 'd2', date: jd(1405, m, 1), amount: '20000000' })),
-    ],
-    settings: { unit: 'toman', theme: 'system', font: 'normal' },
-  };
-}
+const seed = (): Store => makeSeed(DEFAULT_ASSETS, bundledMarket());
 
 function emptyStore(settings: Settings, market?: MarketSnapshot): Store {
   return { v: 1, sample: false, market: market ?? bundledMarket(), assets: DEFAULT_ASSETS.map((a) => ({ ...a })), txs: [], prices: {}, people: [], debts: [], payments: [], cheques: [], settings };
@@ -693,7 +609,7 @@ function viewHome(pf: Portfolio): string {
     }
     ${
       backupDue()
-        ? `<div class="note"><span>${store.settings.lastBackup ? 'پشتیبان شما قدیمی است.' : 'هنوز از اطلاعات پشتیبان نگرفته‌اید.'} با عوض شدن گوشی یا پاک شدن برنامه، اطلاعات از بین می‌رود.</span><button class="btn" data-action="backup-open">پشتیبان‌گیری</button></div>`
+        ? `<div class="note"><span>${store.settings.lastBackup ? 'بیش از دو هفته از آخرین پشتیبان گذشته است.' : 'هنوز از اطلاعات پشتیبان نگرفته‌اید.'} با عوض شدن گوشی یا پاک شدن برنامه، اطلاعات از بین می‌رود.</span><button class="btn" data-action="backup-open">پشتیبان‌گیری</button></div>`
         : ''
     }
     ${marketSection()}
@@ -973,15 +889,25 @@ function assetChartHtml(id: string): string {
   }
   const vals = pts.map((p) => p.price.toNumber());
   const first = vals[0], last = vals[vals.length - 1];
-  const min = Math.min(...vals), max = Math.max(...vals);
+  // مسیر «اگر پول معادل قیمت اول بازه در بانک بود»؛ فقط با سود بانکی که کاربر خودش وارد کرده
+  const bankPct = typeof store.settings.bankRate === 'number' && store.settings.bankRate >= 0 ? store.settings.bankRate : null;
+  const bankVals = bankPct === null ? null : pts.map((p) => first * Math.pow(1 + bankPct / 100, Math.max(0, daysBetween(pts[0].date, p.date)) / 365));
+  const allVals = bankVals ? [...vals, ...bankVals] : vals;
+  const min = Math.min(...allVals), max = Math.max(...allVals);
   const span = max - min || Math.max(Math.abs(max) * 0.02, 1);
   const step = pts.length > 120 ? Math.ceil(pts.length / 118) : 1;
-  const sampled = pts.filter((_, i) => i === 0 || i === pts.length - 1 || i % step === 0);
+  const keep = pts.map((_, i) => i === 0 || i === pts.length - 1 || i % step === 0);
+  const sampled = pts.filter((_, i) => keep[i]);
+  const sampledBank = bankVals ? bankVals.filter((_, i) => keep[i]) : null;
   sparkPts = sampled.map((p) => ({ at: p.date + 'T12:00:00', value: p.price.toString() }));
   sparkLabel = 'قیمت'; sparkDateOnly = true;
   const sv = sampled.map((p) => p.price.toNumber());
   const coords = sv.map((v, i) => ({ x: 6 + (i / Math.max(1, sv.length - 1)) * 308, y: 46 - ((v - min) / span) * 38 }));
   const line = coords.map((p, i) => `${i ? 'L' : 'M'}${p.x.toFixed(1)} ${p.y.toFixed(1)}`).join(' ');
+  const bankLine = sampledBank
+    ? sampledBank.map((v, i) => `${i ? 'L' : 'M'}${(6 + (i / Math.max(1, sampledBank.length - 1)) * 308).toFixed(1)} ${(46 - ((v - min) / span) * 38).toFixed(1)}`).join(' ')
+    : '';
+  const bankEnd = bankVals ? bankVals[bankVals.length - 1] : null;
   const area = `${line} L${coords[coords.length - 1].x.toFixed(1)} 54 L${coords[0].x.toFixed(1)} 54 Z`;
   const ch = first ? (last - first) / first * 100 : null;
   const up = last >= first;
@@ -989,10 +915,11 @@ function assetChartHtml(id: string): string {
   return `${head}<div class="spark">
     <div class="spark-top"><span class="spark-t">${dateFa(pts[0].date)} تا ${dateFa(pts[pts.length - 1].date)} · ${toFa(String(pts.length))} قیمت ثبت‌شده</span><b class="${up ? 'up' : 'down'}">${ltr(lbl)}</b></div>
     <svg viewBox="0 0 320 56" class="spark-svg" role="img" aria-label="نمودار روند قیمت؛ برای دیدن قیمت هر روز روی آن بزنید یا انگشت را بکشید"><defs><linearGradient id="sp-fill" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#6fe7e0" stop-opacity=".35"/><stop offset="1" stop-color="#6fe7e0" stop-opacity="0"/></linearGradient></defs>
-    <path d="${area}" fill="url(#sp-fill)"/><path d="${line}" fill="none" stroke="#6fe7e0" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="${area}" fill="url(#sp-fill)"/>${bankLine ? `<path d="${bankLine}" fill="none" stroke="#f5b942" stroke-width="1.8" stroke-dasharray="5 4" stroke-linecap="round" class="bank-line"/>` : ''}<path d="${line}" fill="none" stroke="#6fe7e0" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
     <circle cx="${coords[coords.length - 1].x.toFixed(1)}" cy="${coords[coords.length - 1].y.toFixed(1)}" r="3.4" fill="#6fe7e0"/>
     <line id="sp-line" x1="0" x2="0" y1="2" y2="54" stroke="#fff" stroke-opacity=".55" stroke-width="1" visibility="hidden"/><circle id="sp-dot" r="4" fill="#fff" stroke="#6fe7e0" stroke-width="2" visibility="hidden"/></svg>
     <div class="spark-read" id="sp-read" aria-live="polite">روی نمودار بزنید یا انگشت را بکشید تا قیمت هر روز را ببینید.</div>
+    ${bankEnd !== null && bankPct !== null ? `<div class="hint"><span class="key-line" aria-hidden="true"></span> خط‌چین زرد: اگر پولِ معادل قیمت ابتدای بازه با سود ${toFa(String(bankPct))}٪ سالانه در بانک بود، امروز قیمت معادلش ${money(Decimal.of(bankEnd.toFixed(0)))} می‌شد؛ قیمت واقعی ${money(Decimal.of(last.toFixed(0)))} است (${last >= bankEnd ? 'بهتر' : 'ضعیف‌تر'} از بانک).</div>` : '<div class="hint">برای دیدن مسیر بانک روی همین نمودار، در بخش «مقایسه با بانک و تورم» همین صفحه سود بانکی را وارد کنید.</div>'}
     <div class="rgs">${chips}</div></div>`;
 }
 
@@ -1328,6 +1255,7 @@ function viewPeople(): string {
       <button class="btn" data-action="new-debt" data-v="lent">به کسی پول دادم</button>
       <button class="btn" data-action="new-debt" data-v="borrowed">وام یا قرض گرفتم</button>
       <button class="btn ghost" data-action="loan-open">ماشین‌حساب وام و قسط</button>
+      <button class="btn ghost" data-action="int-open">ماشین‌حساب سود ساده و مرکب</button>
     </div>
     <div class="list">${rows || '<div class="empty">هنوز شخصی یا وامی ثبت نشده است.<br>مثلاً «به علی ۱۰ میلیون قرض دادم» یا «وام بانک ۱۵ میلیون گرفتم».</div>'}</div>
     <div class="note info"><span>طلب‌ها، بدهی‌ها و چک‌های باز در «سرمایه‌ی خالص» صفحه‌ی خانه حساب می‌شوند: نقد + دارایی‌ها + طلب‌ها − بدهی‌ها. چک دریافتیِ برگشتی قابل‌وصول حساب نمی‌شود. با «وصول‌شده» کردن چک، مبلغ در نقد واریز یا برداشت می‌شود.</span></div>`;
@@ -1676,10 +1604,9 @@ function backupInfoHtml(): string {
 }
 
 /** وضعیت داده برای تصمیم درباره‌ی یادآوری: داده‌ی واقعی و بدون پشتیبان یا پشتیبان قدیمی */
+const hasRealData = (): boolean => !store.sample && (store.txs.length > 0 || store.debts.length > 0);
 function backupDue(): boolean {
-  if (store.sample || (!store.txs.length && !store.debts.length)) return false;
-  const last = store.settings.lastBackup;
-  return !last || Date.now() - Date.parse(last) > 30 * 86400000;
+  return backupIsDue(store.settings.lastBackup, hasRealData());
 }
 
 function normalizeStore(raw: unknown): Store | null {
@@ -2066,7 +1993,10 @@ function viewSettings(): string {
     <h2 class="section-title">یادآورها و اعلان‌ها</h2>
     <div class="note info"><span>یادآور اقساط، چک‌ها، تاریخ دلخواه و هشدار قیمت خرید یا فروش.</span>
       <div class="actions"><button class="btn" data-action="rem-open">باز کردن یادآورها</button></div></div>
-    <div class="set-group"><span class="n">۴</span><div><b>گزارش‌ها</b><span>گزارش ماهانه، خروجی Excel و گزارش خانواده</span></div></div>
+    <div class="set-group"><span class="n">۴</span><div><b>گزارش‌ها و ابزارها</b><span>گزارش ماهانه، Excel، گزارش خانواده و ماشین‌حساب‌ها</span></div></div>
+    <h2 class="section-title">ماشین‌حساب‌ها</h2>
+    <div class="note info"><span>سود ساده و مرکب (روزشمار و ماه‌شمار، با واریز ماهانه) و وام و قسط.</span>
+      <div class="actions"><button class="btn" data-action="int-open">سود ساده و مرکب</button><button class="btn ghost" data-action="loan-open">وام و قسط</button></div></div>
     <h2 class="section-title">گزارش و خروجی</h2>
     <div class="note info"><span>گزارش هر ماه شمسی و فایل CSV برای Excel. این فایل رمز ندارد؛ فقط برای کسی بفرستید که به آن اعتماد دارید.</span>
       <div class="actions"><button class="btn" data-action="report-open">گزارش ماهانه و خروجی</button></div></div>
@@ -2291,7 +2221,11 @@ let noteTimer = 0;
 function scheduleNoteSync() {
   if (!inApp()) return;
   window.clearTimeout(noteTimer);
-  noteTimer = window.setTimeout(() => toNative({ type: 'notify-sync', notes: scheduleNotes(remEvents(), remSettings().hour) }), 600);
+  noteTimer = window.setTimeout(() => {
+    const hour = remSettings().hour;
+    const bk = backupNote(store.settings.lastBackup, hasRealData(), hour);
+    toNative({ type: 'notify-sync', notes: [...scheduleNotes(remEvents(), hour).slice(0, 47), ...(bk ? [bk] : [])] });
+  }, 600);
 }
 
 let remPerm: 'unknown' | 'granted' | 'denied' = 'unknown';
@@ -2453,6 +2387,7 @@ type Modal =
   | { kind: 'report'; f: { y: number; m: number } }
   | { kind: 'family'; f: FamilyOpts }
   | { kind: 'loan'; f: LoanForm }
+  | { kind: 'interest'; f: InterestForm }
   | { kind: 'onboard'; f: { step: number } }
   | { kind: 'backup'; f: { pass: string; pass2: string; error: string; busy: boolean } }
   | { kind: 'restore'; f: { text: string; pass: string; error: string; busy: boolean; stage: 'pass' | 'confirm'; parsed: Store | null; at: string } }
@@ -2470,18 +2405,6 @@ function closeModal() {
   }
 }
 
-const ONBOARD: { title: string; body: string; icon: string }[] = [
-  { icon: '◈', title: 'به دارا خوش آمدید', body: 'دارایی‌ها، بدهی‌ها، طلب‌ها و چک‌هایتان را یک‌جا ببینید و سود و زیانتان را بدانید. اطلاعات فقط روی گوشی شما می‌ماند، رمزنگاری می‌شود و جایی فرستاده نمی‌شود. این راهنما چند صفحه‌ی کوتاه است و بعداً از «تنظیمات» دوباره باز می‌شود.' },
-  { icon: '①', title: 'از کجا شروع کنم؟', body: 'اول موجودی نقد را با «واریز نقد» ثبت کنید. بعد هر خرید یا فروش (طلا، دلار، سهام و…) را از تب «معاملات» با «ثبت خرید» و «ثبت فروش» وارد کنید. هر چیز را می‌توانید بعداً ویرایش یا حذف کنید و ثبت اشتباه هم هشدار می‌دهد.' },
-  { icon: '②', title: 'قیمت‌ها از کجا می‌آید؟', body: 'قیمت طلا، دلار و ارزها خودکار از اینترنت می‌آید. سهام را در «دارایی‌ها ← افزودن دارایی» به بورس وصل می‌کنید. برنامه هیچ قیمتی نمی‌سازد: منبع و زمان هر قیمت دیده می‌شود، قیمت دستی برچسب «دستی» دارد و اگر قیمتی قدیمی باشد هشدار می‌دهد.' },
-  { icon: '③', title: 'خانه: سرمایه‌ی خالص و روند', body: 'بالای خانه سرمایه‌ی خالص (نقد + دارایی‌ها + طلب‌ها − بدهی‌ها) را می‌بینید. روی نمودار روند بزنید یا انگشت را بکشید تا مقدار و تغییر هر نقطه را ببینید؛ بازه را (روز، هفته، ماه…) عوض کنید. با آیکون چشم، مبلغ‌ها پنهان می‌شود. «نمای بازار» هم قیمت‌های ستاره‌دار شما را نشان می‌دهد.' },
-  { icon: '④', title: 'دارایی‌ها: ترکیب، سود و زیان', body: 'تب «دارایی‌ها» ترکیب دارایی‌ها، سهم هرکدام از سرمایه و درصد سود و زیانشان را نشان می‌دهد. «سود واقعی» می‌گوید در مقایسه با نگه‌داشتن دلار، طلا یا تورم چه بوده است؛ نرخ تورم را خودتان وارد می‌کنید و قیمت تاریخی ساخته نمی‌شود. با ثبت «سود سهام و سپرده» درآمدتان هم حساب می‌شود.' },
-  { icon: '⑤', title: 'اشخاص، وام و چک', body: 'در تب «اشخاص» قرض‌ها، وام‌ها و اقساط را ثبت کنید و پرداخت هر قسط را بزنید. چک‌های دریافتی و پرداختی با سررسید ثبت می‌شوند و در سرمایه‌ی خالص حساب می‌شوند. ماشین‌حساب وام هم قسط ماهانه را برایتان حساب می‌کند.' },
-  { icon: '⑥', title: 'یادآور و اعلان', body: 'از زنگ بالای خانه، یادآور سررسید قسط و چک، یادآور تاریخ دلخواه و هشدار قیمت خرید یا فروش بسازید. اعلان‌ها را در تنظیمات گوشی اجازه دهید. هشدار قیمت وقتی بررسی می‌شود که برنامه باز باشد یا قیمت‌ها به‌روز شوند.' },
-  { icon: '⑦', title: 'گزارش، خروجی و ویجت', body: 'از «تنظیمات» گزارش ماهانه و خروجی Excel بگیرید یا خلاصه‌ی فقط‌خواندنی (بدون مبلغ و نام، مگر خودتان بخواهید) برای خانواده بفرستید. ویجت «دارا — قیمت‌های بازار» را هم می‌توانید روی صفحه‌ی اصلی گوشی بگذارید.' },
-  { icon: '⑧', title: 'رمزنگاری اطلاعات', body: 'در نسخه‌ی اندروید، اطلاعات مالی شما قبل از ذخیره روی گوشی رمزنگاری می‌شود (AES-256). کلید رمزنگاری به‌صورت تصادفی ساخته و در بخش امن خود گوشی (Android Keystore) نگه‌داری می‌شود و از آن بیرون نمی‌آید؛ پس کسی که فایل‌های برنامه را از گوشی بردارد چیزی نمی‌خواند. این کار خودکار است و تنظیمی ندارد. نکته‌ی مهم: چون کلید فقط داخل همین گوشی است، اگر برنامه را پاک کنید یا گوشی را عوض کنید، فقط فایل پشتیبان اطلاعات را برمی‌گرداند. نسخه‌ی وب (مرورگر) رمزنگاری ندارد و فقط ظاهر و کارکردش یکی است.' },
-  { icon: '⑨', title: 'اطلاعات را امن نگه دارید', body: 'در «تنظیمات» قفل رمز، الگو یا اثر انگشت بگذارید و حتماً پشتیبان بگیرید. چون اطلاعات رمزنگاری‌شده روی گوشی است، اگر برنامه پاک شود یا گوشی عوض شود فقط فایل پشتیبان آن را برمی‌گرداند. پشتیبان را جایی امن نگه دارید.' },
-];
 
 function finishOnboard() {
   store.settings.onboarded = true;
@@ -2722,6 +2645,10 @@ function renderModal() {
         ${i > 0 ? '<button class="btn ghost" data-action="onboard-prev">قبلی</button>' : ''}
         ${last ? '' : '<button class="btn link" data-action="onboard-done">رد کردن</button>'}
       </div></div>`);
+    return;
+  }
+  if (modal.kind === 'interest') {
+    modalEl.innerHTML = sheet(interestModalHtml(modal.f, interestCtx()));
     return;
   }
   if (modal.kind === 'loan') {
@@ -3238,6 +3165,33 @@ document.addEventListener('click', (ev) => {
     case 'onboard-done':
       finishOnboard();
       render();
+      break;
+    case 'int-open':
+      modal = { kind: 'interest', f: newInterestForm(jf) };
+      renderModal();
+      break;
+    case 'int-kind':
+    case 'int-every':
+    case 'int-counting':
+    case 'int-basis':
+    case 'int-when':
+      if (modal?.kind === 'interest') {
+        const f = modal.f;
+        if (act === 'int-kind') f.kind = v === 'simple' ? 'simple' : 'compound';
+        else if (act === 'int-every') f.every = (['daily', 'monthly', 'quarterly', 'yearly'].includes(v) ? v : 'monthly') as InterestForm['every'];
+        else if (act === 'int-counting') f.counting = v === 'months' ? 'months' : 'days';
+        else if (act === 'int-basis') f.basis = v === '360' ? '360' : '365';
+        else f.depositWhen = v === 'start' ? 'start' : 'end';
+        f.result = null; f.other = null;
+        renderModal();
+      }
+      break;
+    case 'int-calc':
+      if (modal?.kind === 'interest') {
+        runInterest(modal.f, interestCtx());
+        renderModal();
+        document.querySelector('.tile')?.scrollIntoView({ block: 'nearest' });
+      }
       break;
     case 'loan-open':
       modal = { kind: 'loan', f: newLoanForm() };
@@ -4045,6 +3999,19 @@ async function runRefresh(silent = false) {
   } finally {
     refreshing = false;
   }
+}
+
+function interestCtx(): InterestCtx {
+  return {
+    esc, toFa, toEn, ltr, seg, dateFields, unitLabel, formatJalali,
+    rial: (n, unit = true) => money(Decimal.of(String(n)), unit),
+    amount: (label, raw, optional) => {
+      if (toEn(raw).trim() === '' && optional) return 0;
+      const d = parseField(label, raw);
+      return typeof d === 'string' ? d : toRialDec(d).toNumber();
+    },
+    inflation: () => (typeof store.settings.inflation === 'number' ? store.settings.inflation : null),
+  };
 }
 
 function setErr(msg: string) {
