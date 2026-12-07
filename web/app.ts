@@ -1069,13 +1069,13 @@ function txListHtml(): string {
 function viewTxs(): string {
   const chips: [string, string][] = [['all', 'همه'], ['buy', 'خرید'], ['sell', 'فروش'], ['cash', 'نقد'], ['deleted', 'حذف‌شده']];
   return `${header('معاملات')}
+    <div class="actions"><button class="btn" data-action="new-tx" data-asset="" data-type="buy">ثبت معامله‌ی جدید</button></div>
     <div class="field"><label for="search">جست‌وجو (نام دارایی، تاریخ، توضیحات)</label>
       <input id="search" type="search" value="${esc(view.search)}" autocomplete="off"></div>
     <div class="chips" role="group" aria-label="فیلتر">${chips
       .map(([k, l]) => `<button class="chip" data-action="filter" data-v="${k}" aria-pressed="${view.filter === k}">${l}</button>`)
       .join('')}</div>
-    <div class="list" id="txlist">${txListHtml()}</div>
-    <div class="actions"><button class="btn" data-action="new-tx" data-asset="" data-type="buy">ثبت معامله‌ی جدید</button></div>`;
+    <div class="list" id="txlist">${txListHtml()}</div>`;
 }
 
 /* ------------------------------- اشخاص ------------------------------- */
@@ -2092,6 +2092,10 @@ interface TxForm {
   type: TxType;
   y: string; m: string; d: string;
   qty: string; price: string; fee: string; note: string;
+  /** کارمزد به‌صورت درصدِ مبلغ معامله وارد شود */
+  feePct: boolean;
+  /** اثر روی وجه نقد */
+  viaCash: boolean;
   error: string;
 }
 interface IncomeForm {
@@ -2308,7 +2312,10 @@ function remModalHtml(f: RemForm): string {
     ? '<div class="note info"><span>اعلان گوشی فقط در برنامه‌ی اندروید کار می‌کند. در این نسخه‌ی وب، یادآورها فقط داخل صفحه دیده می‌شوند.</span></div>'
     : remPerm === 'granted' ? ''
     : '<div class="note"><span>اجازه‌ی اعلان داده نشده است، پس یادآورها فقط داخل برنامه دیده می‌شوند. اگر دکمه کار نکرد، از تنظیمات اندروید برای این برنامه «اعلان‌ها» را روشن کنید.</span><button class="btn" data-action="rem-perm">اجازه‌ی اعلان</button></div>';
-  return sheet(`<h2>یادآورها</h2>${perm}
+  const exact = inApp()
+    ? '<div class="note info"><span>برای اینکه یادآور سر ساعت دقیق برسد: «زنگ‌ها و یادآورهای دقیق» را روشن و باتری برنامه را روی «بدون محدودیت» بگذارید.</span><span class="rem-action"><button class="btn link" data-action="rem-fix" data-v="alarm">یادآور دقیق</button><button class="btn link" data-action="rem-fix" data-v="battery">بدون محدودیت باتری</button></span></div>'
+    : '';
+  return sheet(`<h2>یادآورها</h2>${perm}${exact}
     <div class="actions"><button class="btn" data-action="rem-new-date">یادآور تاریخ</button><button class="btn" data-action="rem-new-price">هشدار قیمت</button></div>
     <h2 class="section-title">قسط‌ها و تاریخ‌ها</h2>
     <div class="list">${evRows || '<div class="empty">در ۶۰ روز آینده چیزی نیست.</div>'}</div>
@@ -2432,7 +2439,7 @@ function newTxForm(assetId: string, type: TxType): TxForm {
     mode: 'add', step: 'form', assetId: aid,
     type: optionsFor(cash).includes(type) ? type : optionsFor(cash)[0],
     y: toFa(String(j.y)), m: toFa(String(j.m)), d: toFa(String(j.d)),
-    qty: '', price: suggestPrice(aid), fee: '', note: '', error: '',
+    qty: '', price: suggestPrice(aid), fee: '', note: '', feePct: false, viaCash: true, error: '',
   };
 }
 
@@ -2445,7 +2452,7 @@ function editTxForm(tx: Tx): TxForm {
     qty: cash ? rialToField(tx.quantity) : plainField(parseDec(tx.quantity) ?? Decimal.ZERO),
     price: cash ? '' : rialToField(tx.unitPrice),
     fee: cash ? '' : rialToField(tx.fee),
-    note: tx.note ?? '', error: '',
+    note: tx.note ?? '', feePct: false, viaCash: !!tx.viaCash, error: '',
   };
 }
 
@@ -2487,14 +2494,28 @@ function buildDraft(f: TxForm): { draft: TxDraft } | { error: string } {
   const feeRaw = f.type === 'receive' || f.fee.trim() === '' ? Decimal.ZERO : parseField('کارمزد', f.fee);
   if (typeof feeRaw === 'string') return { error: feeRaw };
   if (feeRaw.isNegative()) return { error: 'کارمزد نمی‌تواند منفی باشد.' };
+  if (f.feePct && f.type !== 'receive' && feeRaw.gt(Decimal.of(100))) return { error: 'درصد کارمزد نمی‌تواند بیشتر از ۱۰۰ باشد.' };
+  const priceRial = toRialDec(p);
+  const feeRial = f.feePct && f.type !== 'receive'
+    ? q.mul(priceRial).mul(feeRaw).div(Decimal.of(100)).round(0)
+    : toRialDec(feeRaw);
 
   return {
     draft: {
       assetId: f.assetId, type: f.type, date,
-      quantity: q.toString(), unitPrice: toRialDec(p).toString(), fee: toRialDec(feeRaw).toString(),
+      quantity: q.toString(), unitPrice: priceRial.toString(), fee: feeRial.toString(),
+      ...(f.viaCash && (f.type === 'buy' || f.type === 'sell') ? { viaCash: true } : {}),
       note: f.note.trim() || undefined,
     },
   };
+}
+
+/** مبلغ ریالی کارمزد محاسبه‌شده هنگام ورود درصدی */
+function feeInfo(f: TxForm): string {
+  if (!f.feePct) return '';
+  const r = buildDraft(f);
+  if ('error' in r) return '';
+  return 'کارمزد محاسبه‌شده: ' + money(parseDec(r.draft.fee)!);
 }
 
 function liveTotal(f: TxForm): string {
@@ -2542,13 +2563,16 @@ function txFormHtml(f: TxForm): string {
            ${
              f.type === 'receive'
                ? ''
-               : `<div class="field"><label for="f-fee">کارمزد یا هزینه‌ی جانبی (${unitLabel()}، اختیاری)</label>
-            <input id="f-fee" data-field="fee" inputmode="decimal" value="${esc(f.fee)}" autocomplete="off"></div>`
+               : `<div class="field"><label for="f-fee">${f.feePct ? 'کارمزد (درصد از مبلغ معامله، اختیاری)' : `کارمزد یا هزینه‌ی جانبی (${unitLabel()}، اختیاری)`}</label>
+            <input id="f-fee" data-field="fee" inputmode="decimal" value="${esc(f.fee)}" autocomplete="off" ${f.feePct ? 'placeholder="مثلاً ۰٫۵"' : ''}></div>
+            <label class="check"><input type="checkbox" data-field="feePct" ${f.feePct ? 'checked' : ''}><span>کارمزد را به‌صورت درصد وارد می‌کنم</span></label>
+            <div class="hint" id="feeinfo">${feeInfo(f)}</div>
+            <label class="check"><input type="checkbox" data-field="viaCash" ${f.viaCash ? 'checked' : ''}><span>${f.type === 'buy' ? 'مبلغ خرید از وجه نقد کم شود' : 'مبلغ فروش به وجه نقد اضافه شود'}</span></label>`
            }
            <div class="field"><span class="hint">${
              f.type === 'receive'
                ? 'هدیه یا دریافتی: فقط مقدار این دارایی زیاد می‌شود و وجه نقد شما دست نمی‌خورد. ارزش روز دریافت برای محاسبه‌ی سود و زیان بعدی استفاده می‌شود.'
-               : 'وجه نقد شما با این معامله تغییر نمی‌کند؛ نقد و دارایی‌ها جدا حساب می‌شوند.'
+               : f.viaCash ? 'موجودی نقد با این معامله تغییر می‌کند و اختلاف آن در بخش نقد دیده می‌شود.' : 'وجه نقد شما با این معامله تغییر نمی‌کند؛ نقد و دارایی‌ها جدا حساب می‌شوند.'
            }</span></div>`
     }
     <div class="field"><label for="f-note">توضیحات (اختیاری)</label>
@@ -2562,7 +2586,7 @@ function txFormHtml(f: TxForm): string {
 function simulate(f: TxForm): { res: ChangeResult; draft: TxDraft } | { error: string } {
   const b = buildDraft(f);
   if ('error' in b) return b;
-  const res = f.mode === 'edit' && f.id ? updateTx(store.txs, f.id, b.draft) : addTx(store.txs, b.draft);
+  const res = f.mode === 'edit' && f.id ? updateTx(store.txs, f.id, { viaCash: undefined, ...b.draft }) : addTx(store.txs, b.draft);
   return { res, draft: b.draft };
 }
 
@@ -2606,7 +2630,9 @@ function confirmHtml(f: TxForm): string {
     rows.push(`<div class="row"><span>موجودی پس از ثبت</span><b>${qty(st.quantity, asset)}</b></div>`);
     rows.push(`<div class="row"><span>میانگین قیمت خرید (قبل ← بعد)</span><b>${money(before.avgCost, false)} ← ${money(st.avgCost)}</b></div>`);
     if (row?.realizedPnl) rows.push(`<div class="row"><span>سود یا زیان این فروش</span><b>${pnl(row.realizedPnl)}</b></div>`);
-    rows.push(`<div class="row"><span>وجه نقد</span><b>بدون تغییر (${money(computeCash(after).balance)})</b></div>`);
+    rows.push(draft.viaCash
+      ? `<div class="row"><span>وجه نقد</span><b>${money(computeCash(store.txs).balance, false)} ← ${money(computeCash(after).balance)}</b></div>`
+      : `<div class="row"><span>وجه نقد</span><b>بدون تغییر (${money(computeCash(after).balance)})</b></div>`);
   }
   const warns = [...new Set(res.issues.filter((i) => i.severity === 'warning').map((i) => i.message))];
   return sheet(`<h2>تأیید نهایی</h2>
@@ -3657,6 +3683,9 @@ document.addEventListener('click', (ev) => {
     case 'update-check':
       checkUpdate();
       break;
+    case 'rem-fix':
+      toNative({ type: 'notify-fix', what: el.dataset.v });
+      break;
     case 'update-browser':
       if (upd.url) { toNative({ type: 'open', url: upd.url }); toast('لینک دانلود در مرورگر باز شد.'); }
       break;
@@ -4041,13 +4070,15 @@ document.addEventListener('input', (ev) => {
   if (!field || !modal || modal.kind === 'recover' || modal.kind === 'ask' || modal.kind === 'prices' || modal.kind === 'quote') return;
   if (t.type === 'checkbox') {
     (modal.f as unknown as Record<string, boolean>)[field] = t.checked;
-    if (field === 'plan' || modal.kind === 'family') renderModal();
+    if (field === 'plan' || modal.kind === 'family' || (modal.kind === 'tx' && (field === 'feePct' || field === 'viaCash'))) renderModal();
     return;
   }
   (modal.f as unknown as Record<string, string>)[field] = t.value;
   if (modal.kind === 'tx') {
     const live = document.getElementById('live');
     if (live) live.innerHTML = liveTotal(modal.f);
+    const fi = document.getElementById('feeinfo');
+    if (fi) fi.innerHTML = feeInfo(modal.f);
   }
 });
 
@@ -4088,6 +4119,7 @@ document.addEventListener('change', (ev) => {
     if (!optionsFor(cash).includes(modal.f.type)) modal.f.type = optionsFor(cash)[0];
     modal.f.price = suggestPrice(t.value);
     modal.f.fee = '';
+    modal.f.feePct = false;
     renderModal();
   }
 });

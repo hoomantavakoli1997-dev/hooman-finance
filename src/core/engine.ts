@@ -204,6 +204,8 @@ export function computeCash(txs: Tx[]): CashState {
     let delta = ZERO;
     if (tx.type === 'deposit') delta = q;
     else if (tx.type === 'withdraw') delta = q.neg();
+    else if (tx.viaCash && tx.type === 'buy') delta = q.mul(p).plus(fee).neg();
+    else if (tx.viaCash && tx.type === 'sell') delta = q.mul(p).minus(fee);
 
     balance = balance.plus(delta);
     if (delta.isNegative() && balance.isNegative()) {

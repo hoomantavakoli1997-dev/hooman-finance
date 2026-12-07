@@ -371,3 +371,14 @@ test('دریافت برای نقد و واریز برای دارایی مجاز 
   assert.equal(addTx([], { assetId: CASH_ID, type: 'receive', date: '2026-05-01', quantity: '1', unitPrice: '1', fee: '0' }).ok, false);
   assert.equal(addTx([], draft({ type: 'deposit', date: '2026-05-01' })).ok, false);
 });
+
+test('خرید و فروش با viaCash روی نقد اثر می‌گذارد و معاملات قدیمی بدون اثر می‌مانند', () => {
+  const txs = build([
+    { assetId: CASH_ID, type: 'deposit', date: '2026-01-01', quantity: '1000000', unitPrice: '1', fee: '0' },
+    draft({ type: 'buy', date: '2026-01-02', quantity: '2', unitPrice: '300000', fee: '3000', viaCash: true }),
+    draft({ type: 'buy', date: '2026-01-03', quantity: '1', unitPrice: '100000', fee: '0' }), // قدیمی: بدون اثر
+    draft({ type: 'sell', date: '2026-01-04', quantity: '1', unitPrice: '350000', fee: '1750', viaCash: true }),
+  ]);
+  // 1,000,000 - (600,000 + 3,000) + (350,000 - 1,750)
+  assert.equal(computeCash(txs).balance.toString(), '745250');
+});

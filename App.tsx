@@ -39,8 +39,11 @@ async function ensureChannel() {
   if (Platform.OS !== 'android') return;
   await Notifications.setNotificationChannelAsync(NOTE_CHANNEL, {
     name: 'یادآورها',
-    importance: Notifications.AndroidImportance.HIGH,
+    importance: Notifications.AndroidImportance.MAX,
     vibrationPattern: [0, 250, 150, 250],
+    lockscreenVisibility: Notifications.AndroidNotificationVisibility.PUBLIC,
+    bypassDnd: false,
+    enableVibrate: true,
   });
 }
 /**
@@ -57,6 +60,41 @@ async function loadDataKey(allowCreate: boolean): Promise<string | null> {
     const hex = Array.from(bytes).map((b) => b.toString(16).padStart(2, '0')).join('');
     await SecureStore.setItemAsync(DATA_KEY_NAME, hex);
     return (await SecureStore.getItemAsync(DATA_KEY_NAME)) === hex ? hex : null;
+  } catch {
+    return null;
+  }
+}
+/**
+ * نسخه‌ی ایمنی جدا از پایگاه داده: بعد از هر ذخیره‌ی موفق، همان محتوا (رمزشده، اگر رمزنگاری روشن باشد)
+ * در دو فایل متناوب کنار پایگاه داده نوشته می‌شود. اگر بعد از آپدیت پایگاه داده خالی یا ناخوانا بود،
+ * جدیدترین نسخه‌ی سالم از اینجا برمی‌گردد و کاربر لازم نیست فایل پشتیبان را دوباره وارد کند.
+ */
+const SAFE_FILES = ['dara-safety-a.json', 'dara-safety-b.json'];
+let safeToggle = 0;
+async function writeSafetyCopy(snapshot: unknown): Promise<void> {
+  try {
+    const dir = FileSystem.documentDirectory;
+    if (!dir) return;
+    safeToggle = 1 - safeToggle;
+    await FileSystem.writeAsStringAsync(dir + SAFE_FILES[safeToggle], JSON.stringify({ t: Date.now(), snapshot }));
+  } catch {
+    /* نسخه‌ی ایمنی اختیاری است */
+  }
+}
+async function readSafetyCopy(): Promise<unknown | null> {
+  try {
+    const dir = FileSystem.documentDirectory;
+    if (!dir) return null;
+    let best: { t: number; snapshot: unknown } | null = null;
+    for (const f of SAFE_FILES) {
+      try {
+        const info = await FileSystem.getInfoAsync(dir + f);
+        if (!info.exists) continue;
+        const o = JSON.parse(await FileSystem.readAsStringAsync(dir + f)) as { t?: number; snapshot?: unknown };
+        if (o && typeof o.t === 'number' && o.snapshot && (!best || o.t > best.t)) best = { t: o.t, snapshot: o.snapshot };
+      } catch { /* فایل ناقص؛ از دیگری استفاده می‌شود */ }
+    }
+    return best ? best.snapshot : null;
   } catch {
     return null;
   }
@@ -86,6 +124,15 @@ export default function App() {
         } catch (e) {
           writeAllowed.current = false;
           diag.err += 'read:' + String((e as Error)?.message ?? e) + ' ';
+        }
+        // پایگاه داده خالی/ناخوانا ولی نسخه‌ی ایمنی هست: از آن بازیابی می‌کنیم (مثلاً بعد از آپدیت)
+        if (!snapshot) {
+          const safe = await readSafetyCopy();
+          if (safe) {
+            snapshot = safe as typeof snapshot;
+            diag.err += 'restored-from-safety ';
+            writeAllowed.current = true;
+          }
         }
         diag.found = !snapshot ? 'none' : (snapshot as { enc?: unknown }).enc === 1 ? 'enc' : 'plain';
         // اگر داده‌ی رمزشده هست ولی کلید گم شده، کلید تازه نمی‌سازیم (کلید تازه داده‌ی قدیمی را برای همیشه ناخوانا می‌کرد)
@@ -254,7 +301,7 @@ export default function App() {
 
   const onMessage = useCallback(
     async (ev: WebViewMessageEvent) => {
-      let msg: { type?: string; id?: string; url?: string; name?: string; text?: string; purpose?: string; title?: string; body?: string; ask?: boolean; snapshot?: string; ack?: number; widget?: unknown; bg?: unknown; mime?: string; notes?: { id: string; title: string; body: string; at: number }[] };
+      let msg: { type?: string; id?: string; url?: string; name?: string; text?: string; purpose?: string; title?: string; body?: string; ask?: boolean; snapshot?: string; ack?: number; widget?: unknown; bg?: unknown; mime?: string; notes?: { id: string; title: string; body: string; at: number }[]; what?: string };
       try {
         msg = JSON.parse(ev.nativeEvent.data);
       } catch {
@@ -266,6 +313,7 @@ export default function App() {
           const snapshot = JSON.parse(msg.snapshot!) as DaraSnapshot;
           if (!writeAllowed.current) throw new Error('write blocked: startup read failed');
           await writeSnapshot(snapshot);
+          void writeSafetyCopy(snapshot);
           if (typeof msg.ack === 'number') {
             // تأیید فقط وقتی داده‌ی نوشته‌شده واقعاً دوباره خوانده و با ورودی برابر دیده شد
             const back = await readSnapshot();
@@ -333,14 +381,34 @@ export default function App() {
             if (!st.granted) return;
             await ensureChannel();
             for (const n of notes.slice(0, 48)) {
-              await Notifications.scheduleNotificationAsync({
-                identifier: n.id,
-                content: { title: String(n.title).slice(0, 80), body: String(n.body).slice(0, 160) },
-                trigger: { date: new Date(n.at), channelId: NOTE_CHANNEL } as never,
-              });
+              // خطا در یک اعلان نباید بقیه را از زمان‌بندی بیندازد
+              try {
+                await Notifications.scheduleNotificationAsync({
+                  identifier: String(n.id),
+                  content: {
+                    title: String(n.title).slice(0, 80), body: String(n.body).slice(0, 160),
+                    priority: Notifications.AndroidNotificationPriority.MAX, sound: true,
+                  },
+                  trigger: { date: new Date(n.at), channelId: NOTE_CHANNEL } as never,
+                });
+              } catch { /* ادامه با اعلان بعدی */ }
             }
           } catch {
             /* اعلان زمان‌بندی نشد؛ یادآورها داخل برنامه همچنان دیده می‌شوند */
+          }
+        })();
+        return;
+      }
+      if (msg.type === 'notify-fix') {
+        // صفحه‌ی تنظیمات اندروید: «بدون محدودیت باتری» و «زنگ‌ها و یادآورهای دقیق»
+        void (async () => {
+          try {
+            await IntentLauncher.startActivityAsync(
+              msg.what === 'alarm' ? 'android.settings.REQUEST_SCHEDULE_EXACT_ALARM' : 'android.settings.IGNORE_BATTERY_OPTIMIZATION_SETTINGS',
+              msg.what === 'alarm' ? { data: 'package:com.hooman.finance' } : undefined,
+            );
+          } catch {
+            try { await IntentLauncher.startActivityAsync('android.settings.APPLICATION_DETAILS_SETTINGS', { data: 'package:com.hooman.finance' }); } catch { /* ignore */ }
           }
         })();
         return;
