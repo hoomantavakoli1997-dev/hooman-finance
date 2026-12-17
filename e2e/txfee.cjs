@@ -20,6 +20,11 @@ const store = {
   await app.page.locator('[data-action="new-tx"]').first().click();
   await app.page.selectOption('select[data-field="assetId"]', 'gold');
   await app.page.fill('#f-qty', '2');
+  await app.page.click('#f-price'); await app.page.fill('#f-price', '');
+  await app.page.keyboard.type('10000000');
+  t.ok(await app.page.inputValue('#f-price') === '10,000,000', 'ورودی قیمت هنگام تایپ سه‌رقمی جدا می‌شود: ' + await app.page.inputValue('#f-price'));
+  await app.page.keyboard.press('Home'); await app.page.keyboard.type('5');
+  t.ok(await app.page.inputValue('#f-price') === '510,000,000', 'تایپ وسط عدد درست کار می‌کند');
   await app.page.fill('#f-price', '10000000');
   await app.page.check('input[data-field="feePct"]');
   await app.page.fill('#f-fee', '0.5');

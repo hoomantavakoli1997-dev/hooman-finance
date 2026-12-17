@@ -4074,6 +4074,43 @@ function setErr(msg: string) {
   if (el) el.textContent = msg;
 }
 
+/** جداکننده‌ی سه‌رقمی برای ورودی‌های عددی؛ جای نشانگر متن حفظ می‌شود */
+function groupNumberText(raw: string): string | null {
+  const e = toEn(raw);
+  if (!/^-?\d*\.?\d*$/.test(e)) return null; // چیز غیرعددی: دست نمی‌زنیم
+  const neg = e.startsWith('-') ? '-' : '';
+  const body = neg ? e.slice(1) : e;
+  const dot = body.indexOf('.');
+  const ip = dot < 0 ? body : body.slice(0, dot);
+  const fp = dot < 0 ? '' : body.slice(dot);
+  return neg + ip.replace(/\B(?=(\d{3})+(?!\d))/g, ',') + fp;
+}
+function groupInput(inp: HTMLInputElement) {
+  if (inp.inputMode !== 'decimal' || inp.type === 'checkbox') return;
+  const before = inp.value;
+  const out = groupNumberText(before);
+  if (out === null || out === before) return;
+  const caret = inp.selectionStart ?? before.length;
+  const sig = (str: string) => (str.match(/[\d٠-٩۰-۹.٫]/g) ?? []).length;
+  const keep = sig(before.slice(0, caret));
+  inp.value = out;
+  let pos = 0, seen = 0;
+  while (pos < out.length && seen < keep) { if (/[\d.]/.test(out[pos])) seen++; pos++; }
+  try { inp.setSelectionRange(pos, pos); } catch { /* برخی نوع‌ها پشتیبانی نمی‌کنند */ }
+}
+document.addEventListener('input', (ev) => {
+  const t = ev.target as HTMLInputElement;
+  if (t instanceof HTMLInputElement) groupInput(t);
+}, true);
+// مقدارهای اولیه‌ی فرم‌ها هم با جداکننده نشان داده شوند
+new MutationObserver((muts) => {
+  for (const m of muts) m.addedNodes.forEach((n) => {
+    if (!(n instanceof HTMLElement)) return;
+    if (n instanceof HTMLInputElement) groupInput(n);
+    n.querySelectorAll?.('input[inputmode="decimal"]').forEach((i) => groupInput(i as HTMLInputElement));
+  });
+}).observe(document.body, { childList: true, subtree: true });
+
 document.addEventListener('input', (ev) => {
   const t = ev.target as HTMLInputElement;
   if (t.id === 'search') {
