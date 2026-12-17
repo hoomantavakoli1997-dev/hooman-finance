@@ -304,6 +304,8 @@ const view = {
   person: null as string | null,
   market: false, mcat: 'all' as CategoryId | 'all', mq: '', mstale: false,
   assetRange: '3m',
+  /** مقیاس نمودار فقط روی قیمت خود دارایی (خط بانک در مقیاس حساب نشود) */
+  assetZoom: true,
   showSold: false,
   historyRange: '1m' as '1d' | '1w' | '1m' | '3m' | '6m' | '1y' | 'all',
 };
@@ -397,13 +399,15 @@ function sparkSelect(svg: SVGSVGElement, clientX: number) {
   if (n < 2) return;
   const r = svg.getBoundingClientRect();
   if (!r.width) return;
+  const g = svg.dataset.geo ? svg.dataset.geo.split(',').map(Number) : null; // x0,x1,yBottom,yHeight,lo,span
+  const x0 = g ? g[0] : 6, x1 = g ? g[1] : 314, yb = g ? g[2] : 46, yh = g ? g[3] : 38;
   const vx = ((clientX - r.left) / r.width) * 320;
-  const i = Math.max(0, Math.min(n - 1, Math.round(((vx - 6) / 308) * (n - 1))));
+  const i = Math.max(0, Math.min(n - 1, Math.round(((vx - x0) / (x1 - x0)) * (n - 1))));
   const vals = sparkPts.map((p) => Number(p.value));
-  const min = Math.min(...vals), max = Math.max(...vals);
-  const span = max - min || Math.max(Math.abs(max) * 0.02, 1);
-  const x = 6 + (i / (n - 1)) * 308;
-  const y = 46 - ((vals[i] - min) / span) * 38;
+  const min = g ? g[4] : Math.min(...vals);
+  const span = g ? g[5] : (Math.max(...vals) - min || Math.max(Math.abs(Math.max(...vals)) * 0.02, 1));
+  const x = x0 + (i / (n - 1)) * (x1 - x0);
+  const y = yb - ((vals[i] - min) / span) * yh;
   const line = document.getElementById('sp-line');
   const dot = document.getElementById('sp-dot');
   if (line) { line.setAttribute('x1', x.toFixed(1)); line.setAttribute('x2', x.toFixed(1)); line.setAttribute('visibility', 'visible'); }
@@ -892,9 +896,13 @@ function assetChartHtml(id: string): string {
   // مسیر «اگر پول معادل قیمت اول بازه در بانک بود»؛ فقط با سود بانکی که کاربر خودش وارد کرده
   const bankPct = typeof store.settings.bankRate === 'number' && store.settings.bankRate >= 0 ? store.settings.bankRate : null;
   const bankVals = bankPct === null ? null : pts.map((p) => first * Math.pow(1 + bankPct / 100, Math.max(0, daysBetween(pts[0].date, p.date)) / 365));
-  const allVals = bankVals ? [...vals, ...bankVals] : vals;
-  const min = Math.min(...allVals), max = Math.max(...allVals);
-  const span = max - min || Math.max(Math.abs(max) * 0.02, 1);
+  const zoom = view.assetZoom || !bankVals;
+  const allVals = bankVals && !zoom ? [...vals, ...bankVals] : vals;
+  const dmin = Math.min(...allVals), dmax = Math.max(...allVals);
+  const rawSpan = dmax - dmin || Math.max(Math.abs(dmax) * 0.02, 1);
+  // کمی حاشیه تا خط به لبه نچسبد
+  const min = dmin - rawSpan * 0.1, span = rawSpan * 1.2;
+  const X0 = 58, X1 = 314, YB = 128, YH = 112;
   const step = pts.length > 120 ? Math.ceil(pts.length / 118) : 1;
   const keep = pts.map((_, i) => i === 0 || i === pts.length - 1 || i % step === 0);
   const sampled = pts.filter((_, i) => keep[i]);
@@ -902,25 +910,38 @@ function assetChartHtml(id: string): string {
   sparkPts = sampled.map((p) => ({ at: p.date + 'T12:00:00', value: p.price.toString() }));
   sparkLabel = 'قیمت'; sparkDateOnly = true;
   const sv = sampled.map((p) => p.price.toNumber());
-  const coords = sv.map((v, i) => ({ x: 6 + (i / Math.max(1, sv.length - 1)) * 308, y: 46 - ((v - min) / span) * 38 }));
+  const px = (i: number, n: number) => X0 + (i / Math.max(1, n - 1)) * (X1 - X0);
+  const py = (v: number) => YB - ((v - min) / span) * YH;
+  const coords = sv.map((v, i) => ({ x: px(i, sv.length), y: py(v) }));
   const line = coords.map((p, i) => `${i ? 'L' : 'M'}${p.x.toFixed(1)} ${p.y.toFixed(1)}`).join(' ');
   const bankLine = sampledBank
-    ? sampledBank.map((v, i) => `${i ? 'L' : 'M'}${(6 + (i / Math.max(1, sampledBank.length - 1)) * 308).toFixed(1)} ${(46 - ((v - min) / span) * 38).toFixed(1)}`).join(' ')
+    ? sampledBank.map((v, i) => `${i ? 'L' : 'M'}${px(i, sampledBank.length).toFixed(1)} ${py(v).toFixed(1)}`).join(' ')
     : '';
   const bankEnd = bankVals ? bankVals[bankVals.length - 1] : null;
-  const area = `${line} L${coords[coords.length - 1].x.toFixed(1)} 54 L${coords[0].x.toFixed(1)} 54 Z`;
+  const area = `${line} L${coords[coords.length - 1].x.toFixed(1)} ${YB + 10} L${coords[0].x.toFixed(1)} ${YB + 10} Z`;
+  // خط‌های راهنما و عدد محور قیمت
+  const axisLbl = (v: number) => toFa(fmtNum(fromRial(Decimal.of(Math.round(v).toString()))));
+  let grid = '';
+  for (let k = 0; k < 4; k++) {
+    const v = dmin + (rawSpan * k) / 3, y = py(v);
+    grid += `<line x1="${X0}" x2="${X1}" y1="${y.toFixed(1)}" y2="${y.toFixed(1)}" stroke="#fff" stroke-opacity=".12"/><text x="${X0 - 4}" y="${(y + 3).toFixed(1)}" font-size="8" fill="#9fb6c8" text-anchor="end">${axisLbl(v)}</text>`;
+  }
+  const iMax = sv.indexOf(Math.max(...sv)), iMin = sv.indexOf(Math.min(...sv));
+  const mark = (i: number, t: string, up: boolean) => `<circle cx="${coords[i].x.toFixed(1)}" cy="${coords[i].y.toFixed(1)}" r="2.6" fill="#fff"/><text x="${Math.min(Math.max(coords[i].x, X0 + 14), X1 - 14).toFixed(1)}" y="${(coords[i].y + (up ? -6 : 12)).toFixed(1)}" font-size="8" fill="#fff" text-anchor="middle">${t}</text>`;
+  const marks = sv.length > 3 && iMax !== iMin
+    ? mark(iMax, 'بیشترین', true) + mark(iMin, 'کمترین', false) : '';
   const ch = first ? (last - first) / first * 100 : null;
   const up = last >= first;
   const lbl = ch === null ? '—' : `${ch > 0 ? '+' : ''}${toFa(ch.toFixed(1)).replace('.', '٫')}٪`;
   return `${head}<div class="spark">
     <div class="spark-top"><span class="spark-t">${dateFa(pts[0].date)} تا ${dateFa(pts[pts.length - 1].date)} · ${toFa(String(pts.length))} قیمت ثبت‌شده</span><b class="${up ? 'up' : 'down'}">${ltr(lbl)}</b></div>
-    <svg viewBox="0 0 320 56" class="spark-svg" role="img" aria-label="نمودار روند قیمت؛ برای دیدن قیمت هر روز روی آن بزنید یا انگشت را بکشید"><defs><linearGradient id="sp-fill" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#6fe7e0" stop-opacity=".35"/><stop offset="1" stop-color="#6fe7e0" stop-opacity="0"/></linearGradient></defs>
-    <path d="${area}" fill="url(#sp-fill)"/>${bankLine ? `<path d="${bankLine}" fill="none" stroke="#f5b942" stroke-width="1.8" stroke-dasharray="5 4" stroke-linecap="round" class="bank-line"/>` : ''}<path d="${line}" fill="none" stroke="#6fe7e0" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
-    <circle cx="${coords[coords.length - 1].x.toFixed(1)}" cy="${coords[coords.length - 1].y.toFixed(1)}" r="3.4" fill="#6fe7e0"/>
-    <line id="sp-line" x1="0" x2="0" y1="2" y2="54" stroke="#fff" stroke-opacity=".55" stroke-width="1" visibility="hidden"/><circle id="sp-dot" r="4" fill="#fff" stroke="#6fe7e0" stroke-width="2" visibility="hidden"/></svg>
+    <svg viewBox="0 0 320 146" class="spark-svg tall" style="direction:ltr" data-geo="${X0},${X1},${YB},${YH},${min},${span}" role="img" aria-label="نمودار روند قیمت؛ برای دیدن قیمت هر روز روی آن بزنید یا انگشت را بکشید"><defs><linearGradient id="sp-fill" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#6fe7e0" stop-opacity=".35"/><stop offset="1" stop-color="#6fe7e0" stop-opacity="0"/></linearGradient><clipPath id="sp-clip"><rect x="${X0}" y="4" width="${X1 - X0 + 2}" height="${YB - 4 + 8}"/></clipPath></defs>
+    ${grid}<g clip-path="url(#sp-clip)"><path d="${area}" fill="url(#sp-fill)"/>${bankLine ? `<path d="${bankLine}" fill="none" stroke="#f5b942" stroke-width="1.8" stroke-dasharray="5 4" stroke-linecap="round" class="bank-line"/>` : ''}<path d="${line}" fill="none" stroke="#6fe7e0" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></g>
+    ${marks}<circle cx="${coords[coords.length - 1].x.toFixed(1)}" cy="${coords[coords.length - 1].y.toFixed(1)}" r="3.4" fill="#6fe7e0"/>
+    <line id="sp-line" x1="0" x2="0" y1="4" y2="${YB + 8}" stroke="#fff" stroke-opacity=".55" stroke-width="1" visibility="hidden"/><circle id="sp-dot" r="4" fill="#fff" stroke="#6fe7e0" stroke-width="2" visibility="hidden"/></svg>
     <div class="spark-read" id="sp-read" aria-live="polite">روی نمودار بزنید یا انگشت را بکشید تا قیمت هر روز را ببینید.</div>
     ${bankEnd !== null && bankPct !== null ? `<div class="hint"><span class="key-line" aria-hidden="true"></span> خط‌چین زرد: اگر پولِ معادل قیمت ابتدای بازه با سود ${toFa(String(bankPct))}٪ سالانه در بانک بود، امروز قیمت معادلش ${money(Decimal.of(bankEnd.toFixed(0)))} می‌شد؛ قیمت واقعی ${money(Decimal.of(last.toFixed(0)))} است (${last >= bankEnd ? 'بهتر' : 'ضعیف‌تر'} از بانک).</div>` : '<div class="hint">برای دیدن مسیر بانک روی همین نمودار، در بخش «مقایسه با بانک و تورم» همین صفحه سود بانکی را وارد کنید.</div>'}
-    <div class="rgs">${chips}</div></div>`;
+    <div class="rgs">${chips}${bankVals ? `<button class="rg" data-action="asset-zoom" aria-pressed="${view.assetZoom}">بزرگ‌نمایی روی تغییرات</button>` : ''}</div></div>`;
 }
 
 /** مقایسه‌ی این دارایی با بانک و تورم؛ نرخ‌ها را کاربر وارد می‌کند */
@@ -2987,6 +3008,10 @@ document.addEventListener('click', (ev) => {
     return;
   }
   switch (act) {
+    case 'asset-zoom':
+      view.assetZoom = !view.assetZoom;
+      render();
+      break;
     case 'asset-range':
       if (['1m', '3m', '6m', '1y', 'all'].includes(v)) view.assetRange = v;
       render();
