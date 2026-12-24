@@ -51,18 +51,77 @@ async function ensureChannel() {
  * اگر ساخته یا خوانده نشود null برمی‌گردد و برنامه مثل قبل بدون رمزنگاری کار می‌کند.
  */
 const DATA_KEY_NAME = 'dara-data-key-v1';
-async function loadDataKey(allowCreate: boolean): Promise<string | null> {
+const KEY_FILE = 'dara-key.bak';
+const isHexKey = (v: unknown): v is string => typeof v === 'string' && /^[0-9a-f]{64}$/.test(v);
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+async function readKeyFile(): Promise<string | null> {
   try {
-    const old = await SecureStore.getItemAsync(DATA_KEY_NAME);
-    if (old && /^[0-9a-f]{64}$/.test(old)) return old;
-    if (!allowCreate) return null;
+    const dir = FileSystem.documentDirectory;
+    if (!dir) return null;
+    const info = await FileSystem.getInfoAsync(dir + KEY_FILE);
+    if (!info.exists) return null;
+    const v = (await FileSystem.readAsStringAsync(dir + KEY_FILE)).trim();
+    return isHexKey(v) ? v : null;
+  } catch { return null; }
+}
+async function writeKeyFile(hex: string): Promise<void> {
+  try {
+    const dir = FileSystem.documentDirectory;
+    if (dir) await FileSystem.writeAsStringAsync(dir + KEY_FILE, hex);
+  } catch { /* اختیاری */ }
+}
+/**
+ * بعد از آپدیت یا روشن شدن گوشی، Keystore بعضی گوشی‌ها چند ثانیه آماده نیست یا خطا می‌دهد؛ خواندن چند بار
+ * تکرار می‌شود. یک نسخه‌ی کلید هم در پوشه‌ی خصوصی برنامه نگه داشته می‌شود تا خطای Keystore داده را
+ * برای همیشه ناخوانا نکند. کلید تازه فقط وقتی ساخته می‌شود که هیچ‌کدام از دو جا خطا نداده باشند.
+ */
+async function loadDataKey(allowCreate: boolean, diag?: { err: string }): Promise<string | null> {
+  let threw = false;
+  for (let i = 0; i < 4; i++) {
+    try {
+      const old = await SecureStore.getItemAsync(DATA_KEY_NAME);
+      if (isHexKey(old)) {
+        if (!(await readKeyFile())) await writeKeyFile(old);
+        return old;
+      }
+      threw = false;
+      break; // خوانده شد ولی کلیدی نبود
+    } catch (e) {
+      threw = true;
+      if (diag) diag.err += 'keystore:' + String((e as Error)?.message ?? e).slice(0, 60) + ' ';
+      await sleep(500 * (i + 1));
+    }
+  }
+  const fromFile = await readKeyFile();
+  if (fromFile) {
+    try { await SecureStore.setItemAsync(DATA_KEY_NAME, fromFile); } catch { /* همان کلید فایل کافی است */ }
+    if (diag) diag.err += 'key-from-file ';
+    return fromFile;
+  }
+  if (!allowCreate || threw) return null;
+  try {
     const bytes = await Crypto.getRandomBytesAsync(32);
     const hex = Array.from(bytes).map((b) => b.toString(16).padStart(2, '0')).join('');
     await SecureStore.setItemAsync(DATA_KEY_NAME, hex);
-    return (await SecureStore.getItemAsync(DATA_KEY_NAME)) === hex ? hex : null;
+    if ((await SecureStore.getItemAsync(DATA_KEY_NAME)) !== hex) return null;
+    await writeKeyFile(hex);
+    return hex;
   } catch {
     return null;
   }
+}
+/** سابقه‌ی چند بار باز شدن اخیر برنامه؛ برای پیدا کردن علت اگر اطلاعات دوباره خوانده نشد */
+const BOOTLOG_FILE = 'dara-boot.log';
+async function appendBootLog(line: string): Promise<string> {
+  try {
+    const dir = FileSystem.documentDirectory;
+    if (!dir) return '';
+    let old = '';
+    try { old = await FileSystem.readAsStringAsync(dir + BOOTLOG_FILE); } catch { /* اولین بار */ }
+    const all = (old + line + '\n').split('\n').filter(Boolean).slice(-12).join('\n');
+    await FileSystem.writeAsStringAsync(dir + BOOTLOG_FILE, all);
+    return all;
+  } catch { return line; }
 }
 /**
  * نسخه‌ی ایمنی جدا از پایگاه داده: بعد از هر ذخیره‌ی موفق، همان محتوا (رمزشده، اگر رمزنگاری روشن باشد)
@@ -108,6 +167,8 @@ export default function App() {
   const [dataKey, setDataKey] = useState<string | null>(null);
   const sqliteWriteQueue = useRef<Promise<void>>(Promise.resolve());
   const [bootDiag, setBootDiag] = useState<string | null>(null);
+  const [bootLog, setBootLog] = useState<string>('');
+  const [bootNonce, setBootNonce] = useState(0);
   /** اگر خواندن حافظه‌ی گوشی خطا داد، چیزی روی داده‌ی احتمالاً سالم نوشته نمی‌شود */
   const writeAllowed = useRef(true);
   useEffect(() => {
@@ -137,7 +198,7 @@ export default function App() {
         diag.found = !snapshot ? 'none' : (snapshot as { enc?: unknown }).enc === 1 ? 'enc' : 'plain';
         // اگر داده‌ی رمزشده هست ولی کلید گم شده، کلید تازه نمی‌سازیم (کلید تازه داده‌ی قدیمی را برای همیشه ناخوانا می‌کرد)
         const encrypted = diag.found === 'enc';
-        const k = await loadDataKey(!encrypted && writeAllowed.current);
+        const k = await loadDataKey(!encrypted && writeAllowed.current, diag);
         diag.key = !!k;
         if (active) setDataKey(k);
         if (active && snapshot) setSqliteSnapshot(JSON.stringify(snapshot));
@@ -145,11 +206,13 @@ export default function App() {
         writeAllowed.current = false;
         diag.err += 'init:' + String((e as Error)?.message ?? e);
       } finally {
-        if (active) { setBootDiag(JSON.stringify(diag)); setStorageReady(true); }
+        const line = `${new Date().toISOString().slice(0, 16).replace('T', ' ')} #${BUILD} ${diag.found} key=${diag.key ? 1 : 0}${diag.err ? ' ' + diag.err.trim() : ''}`;
+        const log = await appendBootLog(line);
+        if (active) { setBootLog(log); setBootDiag(JSON.stringify(diag)); setStorageReady(true); }
       }
     })();
     return () => { active = false; };
-  }, []);
+  }, [bootNonce]);
   const [showBrandIntro, setShowBrandIntro] = useState(true);
   const introScale = useRef(new Animated.Value(0.78)).current;
   const introOpacity = useRef(new Animated.Value(1)).current;
@@ -399,6 +462,14 @@ export default function App() {
         })();
         return;
       }
+      if (msg.type === 'reload-storage') {
+        // تلاش دوباره برای خواندن اطلاعات (بدون پاک کردن هیچ‌چیز)
+        writeAllowed.current = true;
+        setStorageReady(false);
+        setSqliteSnapshot(null);
+        setBootNonce((n) => n + 1);
+        return;
+      }
       if (msg.type === 'notify-fix') {
         // صفحه‌ی تنظیمات اندروید: «بدون محدودیت باتری» و «زنگ‌ها و یادآورهای دقیق»
         void (async () => {
@@ -531,9 +602,10 @@ export default function App() {
       <StatusBar barStyle="light-content" backgroundColor="#0b1f3a" />
       {storageReady ? (
       <WebView
+        key={bootNonce}
         ref={web}
         originWhitelist={['*']}
-        injectedJavaScriptBeforeContentLoaded={`window.__APP_BUILD = ${BUILD}; window.__DARA_SQLITE_SNAPSHOT = ${JSON.stringify(sqliteSnapshot)}; window.__DARA_KEY = ${JSON.stringify(dataKey)}; window.__DARA_DIAG = ${JSON.stringify(bootDiag)}; true;`}
+        injectedJavaScriptBeforeContentLoaded={`window.__APP_BUILD = ${BUILD}; window.__DARA_SQLITE_SNAPSHOT = ${JSON.stringify(sqliteSnapshot)}; window.__DARA_KEY = ${JSON.stringify(dataKey)}; window.__DARA_DIAG = ${JSON.stringify(bootDiag)}; window.__DARA_BOOTLOG = ${JSON.stringify(bootLog)}; true;`}
         source={{ html: appHtml, baseUrl: 'https://hooman-finance.app/' }}
         javaScriptEnabled
         domStorageEnabled

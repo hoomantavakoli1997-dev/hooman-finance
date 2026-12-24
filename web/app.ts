@@ -137,6 +137,12 @@ let lastSaveWarn = 0;
 interface BootDiag { integrity: boolean | null; found: string; key: boolean; err: string }
 let bootDiag: BootDiag | null = null;
 try { const d = (window as unknown as { __DARA_DIAG?: string | null }).__DARA_DIAG; if (d) bootDiag = JSON.parse(d) as BootDiag; } catch { /* ignore */ }
+/** خواندن حافظه‌ی گوشی هنگام باز شدن مشکل داشته (نه اینکه اطلاعات واقعاً نباشد) */
+function bootProblem(): boolean {
+  const d = bootDiag;
+  return !!d && (/read:|init:|keystore:/.test(d.err) || (d.found === 'enc' && !d.key));
+}
+const bootLogText: string = (window as unknown as { __DARA_BOOTLOG?: string }).__DARA_BOOTLOG ?? '';
 let lastPersistOk = 0;
 let lastPersistErr = '';
 function storageStatusHtml(): string {
@@ -149,6 +155,7 @@ function storageStatusHtml(): string {
     rows.push(`کلید رمزنگاری: ${d.key ? 'در دسترس' : 'در دسترس نبود'}`);
     if (d.err) rows.push(`خطای هنگام باز شدن: <span dir="ltr">${esc(d.err)}</span>`);
   }
+  if (bootLogText) rows.push('سابقه‌ی باز شدن‌های اخیر:<br><span dir="ltr" style="font-size:10px;white-space:pre-wrap">' + esc(bootLogText.split('\n').slice(-5).join('\n')) + '</span>');
   rows.push(lastPersistErr ? `آخرین ذخیره: ناموفق (<span dir="ltr">${esc(lastPersistErr)}</span>)` : lastPersistOk ? `آخرین ذخیره‌ی تأییدشده: ${toFa(new Date(lastPersistOk).toLocaleTimeString('fa-IR'))}` : 'هنوز ذخیره‌ای در این اجرا انجام نشده');
   return `<div class="card"><b>وضعیت ذخیره‌سازی</b><div class="muted" style="font-size:12px;line-height:1.9;margin-top:6px">${rows.join('<br>')}</div></div>`;
 }
@@ -2670,8 +2677,9 @@ function renderModal() {
   }
   if (modal.kind === 'recover') {
     modalEl.innerHTML = sheet(`<h2>اطلاعات ذخیره‌شده خوانده نشد</h2>
-      <div class="note"><span>داده‌ی قبلی خراب است. یک کپی از آن کنار گذاشته شد و تا تصمیم شما هیچ‌چیز پاک یا بازنویسی نمی‌شود.</span></div>
+      <div class="note"><span>${bootProblem() ? 'اطلاعات شما پاک نشده است؛ فقط همین بار خوانده نشد (مثلاً بعد از آپدیت). اول «تلاش دوباره» را بزنید.' : 'داده‌ی قبلی خراب است. یک کپی از آن کنار گذاشته شد و تا تصمیم شما هیچ‌چیز پاک یا بازنویسی نمی‌شود.'} تا تصمیم شما هیچ‌چیز بازنویسی نمی‌شود.</span></div>
       <div class="actions">
+        ${inApp() ? '<button class="btn" data-action="recover-retry">تلاش دوباره</button>' : ''}
         ${recoverMirror ? '<button class="btn" data-action="recover-mirror">بازیابی از نسخه‌ی خودکار گوشی</button>' : ''}
         <button class="btn" data-action="recover-file">بازیابی از فایل پشتیبان</button>
         <button class="btn ghost bad" data-action="recover-empty">شروع با اطلاعات خالی</button>
@@ -3601,6 +3609,9 @@ document.addEventListener('click', (ev) => {
         toast('اطلاعات از نسخه‌ی خودکار گوشی بازیابی شد.');
       }
       break;
+    case 'recover-retry':
+      toNative({ type: 'reload-storage' });
+      break;
     case 'recover-file':
       (document.getElementById('restore-file') as HTMLInputElement | null)?.click();
       break;
@@ -4236,6 +4247,8 @@ function startup() {
   render();
   // First-run migration / recovery mirror: keep the old localStorage copy untouched.
   if (!writesBlocked && !secureMode) toNative({ type: 'sqlite-snapshot', snapshot: JSON.stringify(store) });
+  // خواندن حافظه شکست خورده ولی چیزی خراب نیست: به‌جای صفحه‌ی خالیِ گمراه‌کننده، پنجره‌ی تلاش دوباره
+  if (!writesBlocked && inApp() && bootDiag && /read:|init:/.test(bootDiag.err)) writesBlocked = true;
   if (writesBlocked) { modal = { kind: 'recover' }; renderModal(); }
   else if (!store.settings.onboarded && !store.sample && store.txs.length === 0 && !(store.debts?.length) && !(store.cheques?.length)) {
     modal = { kind: 'onboard', f: { step: 0 } }; renderModal();
